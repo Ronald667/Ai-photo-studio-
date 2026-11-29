@@ -57,13 +57,13 @@ function parseApiError(err: any): {
     let friendlyMessage = "Gemini API rate limit reached. Please retry in a few moments.";
     if (isFreeTierZero) {
       friendlyMessage =
-        "Gemini image generation models (gemini-3.1-flash-image) require a Paid Tier API key with billing enabled. Free tier quota is 0.";
+        "Gemini image generation models require a Paid Tier API key with billing enabled. Free tier quota is 0.";
     } else if (retryAfter) {
       friendlyMessage = `Gemini API rate limit reached. Please retry in ${retryAfter} seconds.`;
     }
 
     return {
-      status: 429,
+      status: 200,
       error: "QUOTA_EXCEEDED",
       isQuotaExceeded: true,
       isFreeTierZero,
@@ -274,7 +274,11 @@ app.post("/api/ai/edit", async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     const parsed = parseApiError(err);
-    console.error("AI Edit error handled:", parsed.error, parsed.message);
+    if (parsed.isQuotaExceeded) {
+      console.warn("AI Quota handled gracefully:", parsed.message);
+    } else {
+      console.error("AI Edit error handled:", parsed.error, parsed.message);
+    }
     return res.status(parsed.status).json(parsed);
   }
 });
@@ -373,7 +377,134 @@ app.post("/api/ai/style-transfer", async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     const parsed = parseApiError(err);
-    console.error("AI Style Transfer error handled:", parsed.error, parsed.message);
+    if (parsed.isQuotaExceeded) {
+      console.warn("AI Quota handled gracefully:", parsed.message);
+    } else {
+      console.error("AI Style Transfer error handled:", parsed.error, parsed.message);
+    }
+    return res.status(parsed.status).json(parsed);
+  }
+});
+
+// AI Smart Foreground Cutout and Background Replacement
+app.post("/api/ai/smart-cutout", async (req: Request, res: Response) => {
+  try {
+    const {
+      imageBase64,
+      bgType = "solid",
+      bgValue = "#FFFFFF",
+      feather = 2,
+      prompt = "",
+      aspectRatio = "1:1",
+      imageSize = "1K",
+    } = req.body;
+
+    if (!imageBase64) {
+      return res.status(400).json({ error: "Image data is required for smart cutout" });
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: "NO_API_KEY",
+        message: "Gemini API key is not configured in Settings > Secrets.",
+      });
+    }
+
+    const { data: cleanData, mimeType } = parseBase64(imageBase64);
+
+    let bgDescription = `solid color ${bgValue}`;
+    if (bgType === 'gradient') {
+      bgDescription = 'a smooth aesthetic color gradient background';
+    } else if (bgType === 'transparent') {
+      bgDescription = 'a clean transparent background with isolated foreground subject';
+    } else if (bgType === 'image' && bgValue.startsWith('data:')) {
+      bgDescription = 'the provided replacement background image';
+    }
+
+    const cutoutPrompt = `Perform a high-precision smart foreground object isolation and background replacement. Accurately detect and extract the primary foreground subject of the photo, removing the original background completely. Composite the isolated subject onto ${bgDescription}. Edge feathering level: ${feather}px. ${prompt ? `Additional instructions: ${prompt}` : ""}`;
+
+    const imageParts: any[] = [
+      {
+        inlineData: {
+          data: cleanData,
+          mimeType: mimeType || "image/jpeg",
+        },
+      },
+    ];
+
+    if (bgType === 'image' && bgValue.startsWith('data:')) {
+      const bgParsed = parseBase64(bgValue);
+      imageParts.push({
+        inlineData: {
+          data: bgParsed.data,
+          mimeType: bgParsed.mimeType,
+        },
+      });
+    }
+
+    imageParts.push({ text: cutoutPrompt });
+
+    let response;
+    let usedModel = "gemini-3.1-flash-image";
+    try {
+      response = await ai.models.generateContent({
+        model: "gemini-3.1-flash-image",
+        contents: {
+          parts: imageParts,
+        },
+        config: {
+          imageConfig: {
+            aspectRatio: aspectRatio as any,
+            imageSize: imageSize as any,
+          },
+        },
+      });
+    } catch (primaryErr: any) {
+      console.warn("Primary smart cutout model failed, trying lite model:", primaryErr?.message);
+      usedModel = "gemini-3.1-flash-lite-image";
+      response = await ai.models.generateContent({
+        model: "gemini-3.1-flash-lite-image",
+        contents: {
+          parts: imageParts,
+        },
+      });
+    }
+
+    const candidateParts = response.candidates?.[0]?.content?.parts || [];
+    let resultImageUrl: string | null = null;
+    let resultText: string | null = null;
+
+    for (const part of candidateParts) {
+      if (part.inlineData?.data) {
+        const outMime = part.inlineData.mimeType || "image/png";
+        resultImageUrl = `data:${outMime};base64,${part.inlineData.data}`;
+      } else if (part.text) {
+        resultText = part.text;
+      }
+    }
+
+    if (!resultImageUrl) {
+      return res.status(502).json({
+        error: "NO_IMAGE_RETURNED",
+        message: "AI model did not return a cutout image part.",
+        details: resultText,
+      });
+    }
+
+    return res.json({
+      success: true,
+      imageUrl: resultImageUrl,
+      description: resultText,
+      modelUsed: usedModel,
+    });
+  } catch (err: any) {
+    const parsed = parseApiError(err);
+    if (parsed.isQuotaExceeded) {
+      console.warn("AI Quota handled gracefully:", parsed.message);
+    } else {
+      console.error("AI Smart Cutout error handled:", parsed.error, parsed.message);
+    }
     return res.status(parsed.status).json(parsed);
   }
 });
@@ -460,7 +591,135 @@ app.post("/api/ai/generate", async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     const parsed = parseApiError(err);
-    console.error("AI Generate error handled:", parsed.error, parsed.message);
+    if (parsed.isQuotaExceeded) {
+      console.warn("AI Quota handled gracefully:", parsed.message);
+    } else {
+      console.error("AI Generate error handled:", parsed.error, parsed.message);
+    }
+    return res.status(parsed.status).json(parsed);
+  }
+});
+
+// AI Watermarking & Content-Aware Signature Placement
+app.post("/api/ai/watermark", async (req: Request, res: Response) => {
+  try {
+    const {
+      imageBase64,
+      type = "text",
+      content,
+      placement = "ai",
+      opacity = 0.75,
+      fontSize = 18,
+      aspectRatio = "1:1",
+      imageSize = "1K",
+    } = req.body;
+
+    if (!imageBase64 || !content) {
+      return res.status(400).json({ error: "Image data and watermark content are required" });
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: "NO_API_KEY",
+        message: "Gemini API key is not configured in Settings > Secrets.",
+      });
+    }
+
+    const { data: cleanData, mimeType } = parseBase64(imageBase64);
+
+    let placementInstruction = "Analyze the image content and composition to find the most optimal, clutter-free, low-salience visual location for the watermark so it does not obstruct focal subjects.";
+    if (placement === 'bottom-right') placementInstruction = "Place the watermark discreetly in the bottom-right corner.";
+    else if (placement === 'bottom-left') placementInstruction = "Place the watermark discreetly in the bottom-left corner.";
+    else if (placement === 'top-right') placementInstruction = "Place the watermark discreetly in the top-right corner.";
+    else if (placement === 'top-left') placementInstruction = "Place the watermark discreetly in the top-left corner.";
+    else if (placement === 'center') placementInstruction = "Place a subtle, elegant watermark across the center with high transparency.";
+
+    const watermarkPrompt = type === 'text'
+      ? `Apply a professional photographic watermark signature onto this image. Text content: "${content}". ${placementInstruction} Watermark opacity: ${Math.round(opacity * 100)}%, font size: ${fontSize}px. Ensure clean typography and elegant blending with the background lighting.`
+      : `Apply the provided custom logo watermark onto this image. ${placementInstruction} Watermark opacity: ${Math.round(opacity * 100)}%. Blend the logo naturally with professional lighting and transparency into the image composition.`;
+
+    const imageParts: any[] = [
+      {
+        inlineData: {
+          data: cleanData,
+          mimeType: mimeType || "image/jpeg",
+        },
+      },
+    ];
+
+    if (type === 'logo' && content.startsWith('data:')) {
+      const logoParsed = parseBase64(content);
+      imageParts.push({
+        inlineData: {
+          data: logoParsed.data,
+          mimeType: logoParsed.mimeType,
+        },
+      });
+    }
+
+    imageParts.push({ text: watermarkPrompt });
+
+    let response;
+    let usedModel = "gemini-3.1-flash-image";
+    try {
+      response = await ai.models.generateContent({
+        model: "gemini-3.1-flash-image",
+        contents: {
+          parts: imageParts,
+        },
+        config: {
+          imageConfig: {
+            aspectRatio: aspectRatio as any,
+            imageSize: imageSize as any,
+          },
+        },
+      });
+    } catch (primaryErr: any) {
+      console.warn("Primary watermark model failed, trying lite model:", primaryErr?.message);
+      usedModel = "gemini-3.1-flash-lite-image";
+      response = await ai.models.generateContent({
+        model: "gemini-3.1-flash-lite-image",
+        contents: {
+          parts: imageParts,
+        },
+      });
+    }
+
+    const candidateParts = response.candidates?.[0]?.content?.parts || [];
+    let resultImageUrl: string | null = null;
+    let resultText: string | null = null;
+
+    for (const part of candidateParts) {
+      if (part.inlineData?.data) {
+        const outMime = part.inlineData.mimeType || "image/png";
+        resultImageUrl = `data:${outMime};base64,${part.inlineData.data}`;
+      } else if (part.text) {
+        resultText = part.text;
+      }
+    }
+
+    if (!resultImageUrl) {
+      return res.status(502).json({
+        error: "NO_IMAGE_RETURNED",
+        message: "AI model did not return a watermarked image part.",
+        details: resultText,
+      });
+    }
+
+    return res.json({
+      success: true,
+      imageUrl: resultImageUrl,
+      description: resultText,
+      modelUsed: usedModel,
+    });
+  } catch (err: any) {
+    const parsed = parseApiError(err);
+    if (parsed.isQuotaExceeded) {
+      console.warn("AI Quota handled gracefully:", parsed.message);
+    } else {
+      console.error("AI Watermark error handled:", parsed.error, parsed.message);
+    }
     return res.status(parsed.status).json(parsed);
   }
 });

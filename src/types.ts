@@ -12,7 +12,7 @@ export interface FilterAdjustments {
   invert: boolean;
 }
 
-export type EditMode = 'style' | 'style-transfer' | 'fashion' | 'enhance' | 'prompt' | 'adjust' | 'crop';
+export type EditMode = 'style' | 'style-transfer' | 'cutout' | 'metadata' | 'watermark' | 'fashion' | 'enhance' | 'prompt' | 'adjust' | 'crop';
 
 export interface StylePreset {
   id: string;

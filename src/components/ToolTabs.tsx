@@ -1,5 +1,5 @@
 import React from 'react';
-import { Palette, Shirt, Sparkles, Wand2, SlidersHorizontal, Crop } from 'lucide-react';
+import { Palette, Shirt, Sparkles, Wand2, SlidersHorizontal, Crop, Scissors, Info, Shield } from 'lucide-react';
 import { EditMode } from '../types';
 
 interface ToolTabsProps {
@@ -12,6 +12,9 @@ export const ToolTabs: React.FC<ToolTabsProps> = ({ activeTab, onSelectTab, isPr
   const tabs: { id: EditMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'style', label: 'AI Styles', icon: Palette },
     { id: 'style-transfer', label: 'Style Transfer', icon: Wand2 },
+    { id: 'cutout', label: 'Smart Cutout', icon: Scissors },
+    { id: 'watermark', label: 'AI Watermark', icon: Shield },
+    { id: 'metadata', label: 'Info & Tags', icon: Info },
     { id: 'fashion', label: 'Fashion', icon: Shirt },
     { id: 'enhance', label: 'Enhance', icon: Sparkles },
     { id: 'prompt', label: 'Prompt', icon: Wand2 },
